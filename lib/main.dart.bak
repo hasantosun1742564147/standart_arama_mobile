@@ -1,0 +1,1485 @@
+﻿import 'dart:convert';
+import 'dart:io';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:syncfusion_flutter_pdf/pdf.dart';
+import 'package:syncfusion_flutter_pdfviewer/pdfviewer.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+void main() {
+  runApp(const StandartAramaApp());
+}
+
+// ��� Renk Paleti ������������������������������������������������������������
+const kPrimary = Color(0xFF6366F1);
+const kPrimaryDark = Color(0xFF4F46E5);
+const kGreen = Color(0xFF16A34A);
+const kAmber = Color(0xFFD97706);
+const kRed = Color(0xFFDC2626);
+const kSurface = Color(0xFFF8F9FF);
+const kCard = Colors.white;
+const kAi = Color(0xFF7C3AED);
+
+// ��� Uygulama K�k� �����������������������������������������������������������
+class StandartAramaApp extends StatelessWidget {
+  const StandartAramaApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Standart Arama',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        colorSchemeSeed: kPrimary,
+        useMaterial3: true,
+        scaffoldBackgroundColor: kSurface,
+        appBarTheme: const AppBarTheme(
+          backgroundColor: kPrimary,
+          foregroundColor: Colors.white,
+          elevation: 0,
+          centerTitle: false,
+          titleTextStyle: TextStyle(
+            color: Colors.white,
+            fontSize: 18,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        cardTheme: CardThemeData(
+          color: kCard,
+          elevation: 1,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+        ),
+      ),
+      home: const AnaSayfa(),
+    );
+  }
+}
+
+// ��� Model �������������������������������������������������������������������
+class Standart {
+  final String numara;
+  final String ad;
+  final String kategori;
+  final String aciklama;
+
+  const Standart({
+    required this.numara,
+    required this.ad,
+    required this.kategori,
+    required this.aciklama,
+  });
+
+  factory Standart.fromJson(Map<String, dynamic> j) => Standart(
+    numara: (j['numara'] ?? '').toString(),
+    ad: (j['ad'] ?? '').toString(),
+    kategori: (j['kategori'] ?? '').toString(),
+    aciklama: (j['aciklama'] ?? '').toString(),
+  );
+
+  bool aramaUyumu(String kelime) {
+    if (kelime.isEmpty) return true;
+    final k = kelime.toLowerCase();
+    return numara.toLowerCase().contains(k) ||
+        ad.toLowerCase().contains(k) ||
+        kategori.toLowerCase().contains(k) ||
+        aciklama.toLowerCase().contains(k);
+  }
+
+  String get metni => '$numara � $ad';
+}
+
+// ��� Ana Sayfa ����������������������������������������������������������������
+class AnaSayfa extends StatefulWidget {
+  const AnaSayfa({super.key});
+
+  @override
+  State<AnaSayfa> createState() => _AnaSayfaState();
+}
+
+class _AnaSayfaState extends State<AnaSayfa> {
+  List<Standart> _tumStandartlar = [];
+  List<Standart> _filtrelenmis = [];
+  final _aramaCtrl = TextEditingController();
+  bool _yukleniyor = true;
+  String _secilenKategori = 'T�m�';
+  List<String> _kategoriler = ['T�m�'];
+  Set<String> _favoriler = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _veriYukle();
+    _aramaCtrl.addListener(_filtrele);
+  }
+
+  @override
+  void dispose() {
+    _aramaCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _veriYukle() async {
+    final prefs = await SharedPreferences.getInstance();
+    _favoriler = prefs.getStringList('favoriler')?.toSet() ?? {};
+
+    final jsonStr = await rootBundle.loadString('assets/standartlar_db.json');
+    final List<dynamic> liste = json.decode(jsonStr);
+    final standartlar = liste.map((e) => Standart.fromJson(e)).toList();
+
+    final kategoriler = ['T�m�'];
+    for (final s in standartlar) {
+      if (s.kategori.isNotEmpty && !kategoriler.contains(s.kategori)) {
+        kategoriler.add(s.kategori);
+      }
+    }
+
+    setState(() {
+      _tumStandartlar = standartlar;
+      _filtrelenmis = standartlar;
+      _kategoriler = kategoriler;
+      _yukleniyor = false;
+    });
+  }
+
+  void _filtrele() {
+    final kelime = _aramaCtrl.text.trim();
+    setState(() {
+      _filtrelenmis = _tumStandartlar.where((s) {
+        final kategoriUyumu =
+            _secilenKategori == 'T�m�' || s.kategori == _secilenKategori;
+        return kategoriUyumu && s.aramaUyumu(kelime);
+      }).toList();
+    });
+  }
+
+  Future<void> _favoriyiToggle(String numara) async {
+    final prefs = await SharedPreferences.getInstance();
+    setState(() {
+      if (_favoriler.contains(numara)) {
+        _favoriler.remove(numara);
+      } else {
+        _favoriler.add(numara);
+      }
+    });
+    await prefs.setStringList('favoriler', _favoriler.toList());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Standart Arama'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.picture_as_pdf_rounded),
+            tooltip: 'PDF Y�kle',
+            onPressed: _pdfSec,
+          ),
+          IconButton(
+            icon: const Icon(Icons.star_rounded),
+            tooltip: 'Favoriler',
+            onPressed: _favoriSayfasiAc,
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          _AramaBar(controller: _aramaCtrl),
+          _KategoriSari(
+            kategoriler: _kategoriler,
+            secili: _secilenKategori,
+            onSecildi: (k) {
+              setState(() => _secilenKategori = k);
+              _filtrele();
+            },
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                '${_filtrelenmis.length} standart',
+                style: const TextStyle(fontSize: 12, color: Colors.black54),
+              ),
+            ),
+          ),
+          Expanded(
+            child: _yukleniyor
+                ? const Center(
+                    child: CircularProgressIndicator(color: kPrimary),
+                  )
+                : _filtrelenmis.isEmpty
+                ? const _BosEkran()
+                : ListView.builder(
+                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 80),
+                    itemCount: _filtrelenmis.length,
+                    itemBuilder: (ctx, i) => _StandartKarti(
+                      standart: _filtrelenmis[i],
+                      favori: _favoriler.contains(_filtrelenmis[i].numara),
+                      onFavori: () => _favoriyiToggle(_filtrelenmis[i].numara),
+                    ),
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _pdfSec() async {
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['pdf'],
+    );
+    if (result != null && result.files.single.path != null && mounted) {
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => PdfGoruntuleSayfasi(
+            dosyaYolu: result.files.single.path!,
+            dosyaAdi: result.files.single.name,
+          ),
+        ),
+      );
+    }
+  }
+
+  void _favoriSayfasiAc() {
+    final favoriStandartlar = _tumStandartlar
+        .where((s) => _favoriler.contains(s.numara))
+        .toList();
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => FavoriSayfasi(
+          standartlar: favoriStandartlar,
+          favoriler: _favoriler,
+          onFavori: _favoriyiToggle,
+        ),
+      ),
+    );
+  }
+}
+
+// ��� Arama Bar� ��������������������������������������������������������������
+class _AramaBar extends StatelessWidget {
+  const _AramaBar({required this.controller});
+  final TextEditingController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+      child: TextField(
+        controller: controller,
+        autofocus: false,
+        textInputAction: TextInputAction.search,
+        decoration: InputDecoration(
+          hintText: 'Numara, ad veya anahtar kelime...',
+          prefixIcon: const Icon(Icons.search, color: kPrimary),
+          suffixIcon: ValueListenableBuilder<TextEditingValue>(
+            valueListenable: controller,
+            builder: (_, v, w) => v.text.isNotEmpty
+                ? IconButton(
+                    icon: const Icon(Icons.clear, size: 18),
+                    onPressed: controller.clear,
+                  )
+                : const SizedBox.shrink(),
+          ),
+          filled: true,
+          fillColor: Colors.white,
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 12,
+          ),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(14),
+            borderSide: BorderSide.none,
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(14),
+            borderSide: const BorderSide(color: Color(0xFFE0E0E0)),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(14),
+            borderSide: const BorderSide(color: kPrimary, width: 1.5),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _KategoriSari extends StatelessWidget {
+  const _KategoriSari({
+    required this.kategoriler,
+    required this.secili,
+    required this.onSecildi,
+  });
+
+  final List<String> kategoriler;
+  final String secili;
+  final ValueChanged<String> onSecildi;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 38,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        itemCount: kategoriler.length,
+        separatorBuilder: (_, i) => const SizedBox(width: 6),
+        itemBuilder: (ctx, i) {
+          final k = kategoriler[i];
+          final aktif = k == secili;
+          return GestureDetector(
+            onTap: () => onSecildi(k),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              decoration: BoxDecoration(
+                color: aktif ? kPrimary : Colors.white,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                  color: aktif ? kPrimary : const Color(0xFFD0D0D0),
+                ),
+              ),
+              child: Text(
+                k,
+                style: TextStyle(
+                  color: aktif ? Colors.white : Colors.black87,
+                  fontSize: 12,
+                  fontWeight: aktif ? FontWeight.w600 : FontWeight.normal,
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+// ��� Standart Kart� �����������������������������������������������������������
+class _StandartKarti extends StatefulWidget {
+  const _StandartKarti({
+    required this.standart,
+    required this.favori,
+    required this.onFavori,
+  });
+
+  final Standart standart;
+  final bool favori;
+  final VoidCallback onFavori;
+
+  @override
+  State<_StandartKarti> createState() => _StandartKartiState();
+}
+
+class _StandartKartiState extends State<_StandartKarti> {
+  bool _genisletildi = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.standart;
+    return Card(
+      margin: const EdgeInsets.symmetric(vertical: 4),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => setState(() => _genisletildi = !_genisletildi),
+        onLongPress: () => _kopyala(context, s.metni),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      s.numara,
+                      style: const TextStyle(
+                        color: kPrimary,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+                  if (s.kategori.isNotEmpty)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: kPrimary.withAlpha(20),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        s.kategori,
+                        style: const TextStyle(
+                          fontSize: 10,
+                          color: kPrimaryDark,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  const SizedBox(width: 4),
+                  GestureDetector(
+                    onTap: widget.onFavori,
+                    child: Icon(
+                      widget.favori
+                          ? Icons.star_rounded
+                          : Icons.star_outline_rounded,
+                      color: widget.favori ? kAmber : Colors.grey,
+                      size: 20,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                s.ad,
+                style: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w500,
+                ),
+                maxLines: _genisletildi ? null : 2,
+                overflow: _genisletildi
+                    ? TextOverflow.visible
+                    : TextOverflow.ellipsis,
+              ),
+              if (_genisletildi) ...[
+                if (s.aciklama.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    s.aciklama,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: Colors.black54,
+                      height: 1.5,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    _EylemButon(
+                      icon: Icons.copy_rounded,
+                      etiket: 'Kopyala',
+                      renk: kPrimary,
+                      onTap: () => _kopyala(context, s.metni),
+                    ),
+                    const SizedBox(width: 8),
+                    _EylemButon(
+                      icon: Icons.search_rounded,
+                      etiket: 'Web\'de Ara',
+                      renk: kGreen,
+                      onTap: () => _webdeAra(s.numara, s.ad),
+                    ),
+                    const SizedBox(width: 8),
+                    _EylemButon(
+                      icon: Icons.auto_awesome_rounded,
+                      etiket: 'YZ Sor',
+                      renk: kAi,
+                      onTap: () => _aiSor(context, s),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _kopyala(BuildContext context, String metin) {
+    Clipboard.setData(ClipboardData(text: metin));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          '"${metin.length > 40 ? "${metin.substring(0, 40)}�" : metin}" kopyaland�',
+        ),
+        duration: const Duration(seconds: 2),
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: kPrimary,
+      ),
+    );
+  }
+
+  Future<void> _webdeAra(String numara, String ad) async {
+    final sorgu = Uri.encodeComponent('$numara $ad standart');
+    final uri = Uri.parse('https://www.google.com/search?q=$sorgu');
+    if (await canLaunchUrl(uri)) {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    }
+  }
+
+  Future<void> _aiSor(BuildContext context, Standart standart) async {
+    final prefs = await SharedPreferences.getInstance();
+    String? apiKey = prefs.getString('groq_api_key');
+
+    if ((apiKey == null || apiKey.trim().isEmpty) && context.mounted) {
+      apiKey = await _apiAnahtariDiyalogu(context, prefs);
+    }
+
+    if (apiKey == null || apiKey.trim().isEmpty || !context.mounted) return;
+
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => AiSorguSayfasi(standart: standart, apiKey: apiKey!),
+      ),
+    );
+  }
+
+  Future<String?> _apiAnahtariDiyalogu(
+    BuildContext context,
+    SharedPreferences prefs,
+  ) async {
+    final ctrl = TextEditingController();
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Gemini API Anahtari'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Yapay zeka �zelli�i i�in Google Gemini API anahtar� gereklidir. '
+              'aistudio.google.com adresinden �cretsiz alabilirsiniz.',
+              style: TextStyle(fontSize: 13, color: Colors.black54),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: ctrl,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: 'API Anahtari',
+                border: OutlineInputBorder(),
+                prefixIcon: Icon(Icons.key_rounded),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Iptal'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: const Text('Kaydet'),
+          ),
+        ],
+      ),
+    );
+    if (result != null && result.isNotEmpty) {
+      await prefs.setString('groq_api_key', result);
+      return result;
+    }
+    return null;
+  }
+}
+
+class _EylemButon extends StatelessWidget {
+  const _EylemButon({
+    required this.icon,
+    required this.etiket,
+    required this.renk,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String etiket;
+  final Color renk;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return OutlinedButton.icon(
+      onPressed: onTap,
+      icon: Icon(icon, size: 14, color: renk),
+      label: Text(
+        etiket,
+        style: TextStyle(
+          fontSize: 12,
+          color: renk,
+          fontWeight: FontWeight.w500,
+        ),
+      ),
+      style: OutlinedButton.styleFrom(
+        side: BorderSide(color: renk.withAlpha(80)),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        minimumSize: Size.zero,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+      ),
+    );
+  }
+}
+
+class _BosEkran extends StatelessWidget {
+  const _BosEkran();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.search_off_rounded, size: 64, color: Colors.black26),
+          SizedBox(height: 12),
+          Text(
+            'E�le�en standart bulunamad�',
+            style: TextStyle(color: Colors.black45, fontSize: 15),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ��� Favori Sayfas�
+class FavoriSayfasi extends StatefulWidget {
+  const FavoriSayfasi({
+    super.key,
+    required this.standartlar,
+    required this.favoriler,
+    required this.onFavori,
+  });
+
+  final List<Standart> standartlar;
+  final Set<String> favoriler;
+  final Future<void> Function(String) onFavori;
+
+  @override
+  State<FavoriSayfasi> createState() => _FavoriSayfasiState();
+}
+
+class _FavoriSayfasiState extends State<FavoriSayfasi> {
+  late Set<String> _favoriler;
+  late List<Standart> _standartlar;
+
+  @override
+  void initState() {
+    super.initState();
+    _favoriler = Set.from(widget.favoriler);
+    _standartlar = List.from(widget.standartlar);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Favoriler')),
+      body: _standartlar.isEmpty
+          ? const Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.star_outline_rounded,
+                    size: 64,
+                    color: Colors.black26,
+                  ),
+                  SizedBox(height: 12),
+                  Text(
+                    'Hen�z favori eklemediniz',
+                    style: TextStyle(color: Colors.black45, fontSize: 15),
+                  ),
+                ],
+              ),
+            )
+          : ListView.builder(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 80),
+              itemCount: _standartlar.length,
+              itemBuilder: (ctx, i) => _StandartKarti(
+                standart: _standartlar[i],
+                favori: _favoriler.contains(_standartlar[i].numara),
+                onFavori: () async {
+                  await widget.onFavori(_standartlar[i].numara);
+                  setState(() {
+                    if (_favoriler.contains(_standartlar[i].numara)) {
+                      _favoriler.remove(_standartlar[i].numara);
+                      _standartlar.removeAt(i);
+                    } else {
+                      _favoriler.add(_standartlar[i].numara);
+                    }
+                  });
+                },
+              ),
+            ),
+    );
+  }
+}
+
+// ��� PDF G�r�nt�le Sayfas� ����������������������������������������������������
+class PdfGoruntuleSayfasi extends StatefulWidget {
+  const PdfGoruntuleSayfasi({
+    super.key,
+    required this.dosyaYolu,
+    required this.dosyaAdi,
+  });
+
+  final String dosyaYolu;
+  final String dosyaAdi;
+
+  @override
+  State<PdfGoruntuleSayfasi> createState() => _PdfGoruntuleSayfasiState();
+}
+
+class _PdfGoruntuleSayfasiState extends State<PdfGoruntuleSayfasi> {
+  final PdfViewerController _pdfController = PdfViewerController();
+  final TextEditingController _aramaCtrl = TextEditingController();
+  PdfTextSearchResult? _aramaResult;
+  bool _aramaAcik = false;
+  int _mevcutSayfa = 1;
+  bool _ceviriYukleniyor = false;
+
+  @override
+  void dispose() {
+    _aramaResult?.removeListener(_aramaGuncelle);
+    _aramaResult?.clear();
+    _pdfController.dispose();
+    _aramaCtrl.dispose();
+    super.dispose();
+  }
+
+  void _ara(String kelime) {
+    _aramaResult?.removeListener(_aramaGuncelle);
+    _aramaResult?.clear();
+    _aramaResult = null;
+    if (kelime.trim().isEmpty) {
+      setState(() {});
+      return;
+    }
+    final result = _pdfController.searchText(kelime.trim());
+    result.addListener(_aramaGuncelle);
+    setState(() => _aramaResult = result);
+  }
+
+  void _aramaGuncelle() => setState(() {});
+
+  Future<void> _sayfayiCevir() async {
+    setState(() => _ceviriYukleniyor = true);
+    try {
+      final bytes = await File(widget.dosyaYolu).readAsBytes();
+      final pdfDoc = PdfDocument(inputBytes: bytes);
+      final extractor = PdfTextExtractor(pdfDoc);
+      final metin = extractor.extractText(
+        startPageIndex: _mevcutSayfa - 1,
+        endPageIndex: _mevcutSayfa - 1,
+      );
+      pdfDoc.dispose();
+      if (!mounted) return;
+      setState(() => _ceviriYukleniyor = false);
+      if (metin.trim().isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Bu sayfada �evrilecek metin bulunamad�'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+        return;
+      }
+      final kisaMetin = metin.length > 500
+          ? '${metin.substring(0, 500)}�'
+          : metin;
+      final cevirilen = await _metinCevir(kisaMetin);
+      if (!mounted) return;
+      showModalBottomSheet(
+        context: context,
+        isScrollControlled: true,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+        ),
+        builder: (_) =>
+            _CeviriPaneli(orijinal: kisaMetin, cevirilen: cevirilen),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _ceviriYukleniyor = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            '�eviri ba�ar�s�z. �nternet ba�lant�n�z� kontrol edin.',
+          ),
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: kRed,
+        ),
+      );
+    }
+  }
+
+  Future<String> _metinCevir(String metin) async {
+    final encoded = Uri.encodeComponent(metin);
+    final uri = Uri.parse(
+      'https://api.mymemory.translated.net/get?q=$encoded&langpair=en|tr',
+    );
+    final yanit = await http.get(uri).timeout(const Duration(seconds: 15));
+    if (yanit.statusCode == 200) {
+      final data = json.decode(yanit.body) as Map<String, dynamic>;
+      final translated =
+          (data['responseData'] as Map<String, dynamic>)['translatedText']
+              as String?;
+      return translated ?? metin;
+    }
+    throw Exception('API hatas�: ${yanit.statusCode}');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final aramaCount = _aramaResult?.totalInstanceCount ?? 0;
+    final aramaIdx = _aramaResult?.currentInstanceIndex ?? 0;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: _aramaAcik
+            ? TextField(
+                controller: _aramaCtrl,
+                autofocus: true,
+                style: const TextStyle(color: Colors.white),
+                cursorColor: Colors.white,
+                textInputAction: TextInputAction.search,
+                decoration: const InputDecoration(
+                  hintText: 'PDF i�inde ara...',
+                  hintStyle: TextStyle(color: Colors.white60),
+                  border: InputBorder.none,
+                ),
+                onSubmitted: _ara,
+              )
+            : Text(
+                widget.dosyaAdi,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 14),
+              ),
+        actions: [
+          if (_aramaAcik && aramaCount > 0) ...[
+            IconButton(
+              icon: const Icon(Icons.keyboard_arrow_up),
+              onPressed: () => setState(() => _aramaResult?.previousInstance()),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              child: Text(
+                '$aramaIdx/$aramaCount',
+                style: const TextStyle(color: Colors.white, fontSize: 12),
+              ),
+            ),
+            IconButton(
+              icon: const Icon(Icons.keyboard_arrow_down),
+              onPressed: () => setState(() => _aramaResult?.nextInstance()),
+            ),
+          ],
+          IconButton(
+            icon: Icon(
+              _aramaAcik ? Icons.search_off_rounded : Icons.search_rounded,
+            ),
+            onPressed: () {
+              setState(() {
+                _aramaAcik = !_aramaAcik;
+                if (!_aramaAcik) {
+                  _aramaCtrl.clear();
+                  _aramaResult?.removeListener(_aramaGuncelle);
+                  _aramaResult?.clear();
+                  _aramaResult = null;
+                }
+              });
+            },
+          ),
+          _ceviriYukleniyor
+              ? const Padding(
+                  padding: EdgeInsets.all(12),
+                  child: SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  ),
+                )
+              : IconButton(
+                  icon: const Icon(Icons.translate_rounded),
+                  tooltip: 'Sayfay� �evir (EN�TR)',
+                  onPressed: _sayfayiCevir,
+                ),
+        ],
+      ),
+      body: SfPdfViewer.file(
+        File(widget.dosyaYolu),
+        controller: _pdfController,
+        onPageChanged: (PdfPageChangedDetails details) {
+          setState(() => _mevcutSayfa = details.newPageNumber);
+        },
+      ),
+    );
+  }
+}
+
+class _CeviriPaneli extends StatelessWidget {
+  const _CeviriPaneli({required this.orijinal, required this.cevirilen});
+
+  final String orijinal;
+  final String cevirilen;
+
+  @override
+  Widget build(BuildContext context) {
+    return DraggableScrollableSheet(
+      initialChildSize: 0.6,
+      maxChildSize: 0.9,
+      minChildSize: 0.3,
+      expand: false,
+      builder: (_, scrollCtrl) {
+        return Column(
+          children: [
+            Center(
+              child: Container(
+                margin: const EdgeInsets.only(top: 10, bottom: 6),
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: Colors.grey[300],
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Row(
+                children: [
+                  const Text(
+                    '�eviri  EN � TR',
+                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+                  ),
+                  const Spacer(),
+                  IconButton(
+                    icon: const Icon(Icons.copy_rounded, size: 20),
+                    tooltip: '�eviriyi Kopyala',
+                    onPressed: () {
+                      Clipboard.setData(ClipboardData(text: cevirilen));
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('�eviri kopyaland�'),
+                          behavior: SnackBarBehavior.floating,
+                          duration: Duration(seconds: 2),
+                        ),
+                      );
+                    },
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close),
+                    onPressed: () => Navigator.pop(context),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            Expanded(
+              child: ListView(
+                controller: scrollCtrl,
+                padding: const EdgeInsets.all(16),
+                children: [
+                  const Text(
+                    'T�rk�e:',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      color: kPrimary,
+                      fontSize: 13,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    cevirilen,
+                    style: const TextStyle(fontSize: 14, height: 1.6),
+                  ),
+                  const SizedBox(height: 20),
+                  const Text(
+                    'Orijinal (EN):',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      color: Colors.black54,
+                      fontSize: 13,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    orijinal,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: Colors.black54,
+                      height: 1.6,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+// ��� AI Sorgu Sayfas� ���������������������������������������������������������
+class AiSorguSayfasi extends StatefulWidget {
+  const AiSorguSayfasi({
+    super.key,
+    required this.standart,
+    required this.apiKey,
+  });
+
+  final Standart standart;
+  final String apiKey;
+
+  @override
+  State<AiSorguSayfasi> createState() => _AiSorguSayfasiState();
+}
+
+class _AiSorguSayfasiState extends State<AiSorguSayfasi> {
+  final TextEditingController _ctrl = TextEditingController();
+  final ScrollController _scrollCtrl = ScrollController();
+  final List<Map<String, String>> _mesajlar = [];
+  bool _yukleniyor = false;
+
+  static const _sistemPrompt =
+      'Sen bir standartlar ve teknik mevzuat uzman�s�n. '
+      'Yaln�zca sana verilen standart hakk�nda k�sa, net ve T�rk�e yan�tlar ver. '
+      'Emin olmad���n �eyleri uydurma; bilmiyorum de.';
+
+  @override
+  void initState() {
+    super.initState();
+    final s = widget.standart;
+    _mesajlar.add({
+      'role': 'model',
+      'text':
+          'Merhaba! ${s.numara} numaral� ${s.ad} standard� hakk�nda sorular�n�z� yan�tlayabilirim.',
+    });
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _gonder(String metin) async {
+    metin = metin.trim();
+    if (metin.isEmpty || _yukleniyor) return;
+    _ctrl.clear();
+    setState(() {
+      _mesajlar.add({'role': 'user', 'text': metin});
+      _yukleniyor = true;
+    });
+    _asagiKaydir();
+
+    try {
+      final yanit = await _geminiYanit(metin);
+      if (!mounted) return;
+      setState(() {
+        _mesajlar.add({'role': 'model', 'text': yanit});
+        _yukleniyor = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _mesajlar.add({
+          'role': 'model',
+          'text':
+              'Bir hata olu�tu: ${e.toString().replaceAll('Exception: ', '')}',
+        });
+        _yukleniyor = false;
+      });
+    }
+    _asagiKaydir();
+  }
+
+  Future<String> _geminiYanit(String kullaniciMesaj) async {
+    final s = widget.standart;
+    final gecmis = _mesajlar
+        .skip(1)
+        .map(
+          (m) => {
+            'role': m['role'],
+            'parts': [
+              {'text': m['text']},
+            ],
+          },
+        )
+        .toList();
+
+    final govde = json.encode({
+      'system_instruction': {
+        'parts': [
+          {
+            'text':
+                '$_sistemPrompt\n\nStandart: ${s.numara} � ${s.ad}\n'
+                'Kategori: ${s.kategori}\nA��klama: ${s.aciklama}',
+          },
+        ],
+      },
+      'contents': gecmis,
+    });
+
+    final uri = Uri.parse(
+      'https://generativelanguage.googleapis.com/v1beta/models/'
+      'gemini-2.0-flash:generateContent?key=${widget.apiKey}',
+    );
+
+    final yanit = await http
+        .post(uri, headers: {'Content-Type': 'application/json'}, body: govde)
+        .timeout(const Duration(seconds: 30));
+
+    if (yanit.statusCode == 200) {
+      final data = json.decode(yanit.body) as Map<String, dynamic>;
+      final candidates = data['candidates'] as List<dynamic>;
+      final content = candidates.first['content'] as Map<String, dynamic>;
+      final parts = content['parts'] as List<dynamic>;
+      return (parts.first['text'] as String).trim();
+    } else if (yanit.statusCode == 400) {
+      throw Exception('Ge�ersiz API anahtar�. Ayarlardan g�ncelleyiniz.');
+    } else {
+      throw Exception('API hatas� (${yanit.statusCode})');
+    }
+  }
+
+  void _asagiKaydir() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scrollCtrl.hasClients) {
+        _scrollCtrl.animateTo(
+          _scrollCtrl.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 300),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
+  Future<void> _apiAnahtariDegistir() async {
+    final prefs = await SharedPreferences.getInstance();
+    final ctrl = TextEditingController(text: widget.apiKey);
+    if (!mounted) return;
+    final yeni = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('API Anahtar�n� G�ncelle'),
+        content: TextField(
+          controller: ctrl,
+          obscureText: true,
+          decoration: const InputDecoration(
+            labelText: 'Gemini API Anahtar�',
+            border: OutlineInputBorder(),
+            prefixIcon: Icon(Icons.key_rounded),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Iptal'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: const Text('Kaydet'),
+          ),
+        ],
+      ),
+    );
+    if (yeni != null && yeni.isNotEmpty) {
+      await prefs.setString('groq_api_key', yeni);
+      if (!mounted) return;
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute(
+          builder: (_) =>
+              AiSorguSayfasi(standart: widget.standart, apiKey: yeni),
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.standart;
+    return Scaffold(
+      appBar: AppBar(
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('YZ Asistan', style: TextStyle(fontSize: 15)),
+            Text(
+              s.numara,
+              style: const TextStyle(fontSize: 11, color: Colors.white70),
+            ),
+          ],
+        ),
+        backgroundColor: kAi,
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.key_rounded),
+            tooltip: 'API Anahtar�n� G�ncelle',
+            onPressed: _apiAnahtariDegistir,
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            color: kAi.withAlpha(15),
+            child: Text(
+              '${s.numara} � ${s.ad}',
+              style: const TextStyle(
+                fontSize: 12,
+                color: kAi,
+                fontWeight: FontWeight.w600,
+              ),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          Expanded(
+            child: ListView.builder(
+              controller: _scrollCtrl,
+              padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+              itemCount: _mesajlar.length + (_yukleniyor ? 1 : 0),
+              itemBuilder: (ctx, i) {
+                if (i == _mesajlar.length) return const _YaziyorBubble();
+                final m = _mesajlar[i];
+                return _MesajBubble(
+                  metin: m['text']!,
+                  kullanici: m['role'] == 'user',
+                );
+              },
+            ),
+          ),
+          _MesajGiris(
+            controller: _ctrl,
+            yukleniyor: _yukleniyor,
+            onGonder: _gonder,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ��� Mesaj Balonu �������������������������������������������������������������
+class _MesajBubble extends StatelessWidget {
+  const _MesajBubble({required this.metin, required this.kullanici});
+
+  final String metin;
+  final bool kullanici;
+
+  @override
+  Widget build(BuildContext context) {
+    return Align(
+      alignment: kullanici ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 4),
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.of(context).size.width * 0.78,
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        decoration: BoxDecoration(
+          color: kullanici ? kAi : Colors.white,
+          borderRadius: BorderRadius.only(
+            topLeft: const Radius.circular(16),
+            topRight: const Radius.circular(16),
+            bottomLeft: Radius.circular(kullanici ? 16 : 4),
+            bottomRight: Radius.circular(kullanici ? 4 : 16),
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withAlpha(12),
+              blurRadius: 4,
+              offset: const Offset(0, 2),
+            ),
+          ],
+        ),
+        child: Text(
+          metin,
+          style: TextStyle(
+            fontSize: 14,
+            color: kullanici ? Colors.white : Colors.black87,
+            height: 1.5,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ��� Yaz�yor... Balonu ��������������������������������������������������������
+class _YaziyorBubble extends StatelessWidget {
+  const _YaziyorBubble();
+
+  @override
+  Widget build(BuildContext context) {
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: const BorderRadius.only(
+            topLeft: Radius.circular(16),
+            topRight: Radius.circular(16),
+            bottomRight: Radius.circular(16),
+            bottomLeft: Radius.circular(4),
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withAlpha(12),
+              blurRadius: 4,
+              offset: const Offset(0, 2),
+            ),
+          ],
+        ),
+        child: const SizedBox(
+          width: 40,
+          height: 16,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            children: [
+              _Nokta(delay: 0),
+              _Nokta(delay: 200),
+              _Nokta(delay: 400),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Nokta extends StatefulWidget {
+  const _Nokta({required this.delay});
+  final int delay;
+
+  @override
+  State<_Nokta> createState() => _NoktaState();
+}
+
+class _NoktaState extends State<_Nokta> with SingleTickerProviderStateMixin {
+  late final AnimationController _anim;
+  late final Animation<double> _fade;
+
+  @override
+  void initState() {
+    super.initState();
+    _anim = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 600),
+    );
+    _fade = Tween<double>(
+      begin: 0.3,
+      end: 1.0,
+    ).animate(CurvedAnimation(parent: _anim, curve: Curves.easeInOut));
+    Future.delayed(Duration(milliseconds: widget.delay), () {
+      if (mounted) _anim.repeat(reverse: true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _anim.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FadeTransition(
+      opacity: _fade,
+      child: const CircleAvatar(radius: 4, backgroundColor: kAi),
+    );
+  }
+}
+
+// ��� Mesaj Giri� Alan� ��������������������������������������������������������
+class _MesajGiris extends StatelessWidget {
+  const _MesajGiris({
+    required this.controller,
+    required this.yukleniyor,
+    required this.onGonder,
+  });
+
+  final TextEditingController controller;
+  final bool yukleniyor;
+  final ValueChanged<String> onGonder;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: EdgeInsets.fromLTRB(
+        12,
+        8,
+        12,
+        8 + MediaQuery.of(context).viewInsets.bottom,
+      ),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withAlpha(15),
+            blurRadius: 8,
+            offset: const Offset(0, -2),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: TextField(
+              controller: controller,
+              textInputAction: TextInputAction.send,
+              maxLines: 4,
+              minLines: 1,
+              enabled: !yukleniyor,
+              decoration: InputDecoration(
+                hintText: 'Sorunuzu yaz�n...',
+                filled: true,
+                fillColor: kSurface,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 10,
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(22),
+                  borderSide: BorderSide.none,
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(22),
+                  borderSide: const BorderSide(color: Color(0xFFE0E0E0)),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(22),
+                  borderSide: const BorderSide(color: kAi, width: 1.5),
+                ),
+              ),
+              onSubmitted: yukleniyor ? null : onGonder,
+            ),
+          ),
+          const SizedBox(width: 8),
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            decoration: BoxDecoration(
+              color: yukleniyor ? Colors.grey : kAi,
+              shape: BoxShape.circle,
+            ),
+            child: IconButton(
+              icon: const Icon(Icons.send_rounded, color: Colors.white),
+              onPressed: yukleniyor ? null : () => onGonder(controller.text),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
